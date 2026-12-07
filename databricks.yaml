@@ -1,0 +1,35 @@
+bundle:
+  name: "adventureworks_lakehouse"
+
+include:
+  - resources/*.yml
+
+variables:
+  catalog:
+    description: Catálogo do Unity Catalog
+    default: adw_dev
+  sp_prod_app_id:
+    description: Application ID do Service Principal de prod   # sem default de propósito
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      profile: dev
+    variables:
+      sp_prod_app_id: "nao-usado-em-dev"
+  
+  prod:
+    mode: production
+
+    variables:
+      catalog: adw_prod
+
+    workspace:
+      profile: prod
+      root_path: /Workspace/Shared/.bundle/${bundle.name}/prod
+    
+    run_as:
+      service_principal_name: ${var.sp_prod_app_id} # o valor vem de fora do Git
+

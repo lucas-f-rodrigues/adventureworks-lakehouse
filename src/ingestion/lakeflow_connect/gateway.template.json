@@ -3,7 +3,7 @@
   "catalog": "adw_dev",
   "schema": "ingestion_staging",
   "gateway_definition": {
-    "connection_id": "<connection_id>",
+    "connection_name": "<connection_name>",
     "gateway_storage_catalog": "adw_dev",
     "gateway_storage_schema": "ingestion_staging",
     "gateway_storage_name": "gateway_staging"

@@ -146,6 +146,22 @@ Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porqu
   - escalar para prod sem ambiguidade.
 - **Aprendizado:** nome de exibição não liga nada. Peças se conectam por chave ou ID explícito (`environment_key`, `connection_id`, `ingestion_gateway_id`).
 
+### 09/12/2026 — Sessão do Gateway: ingestão do SalesLT concluída
+- **Tempo ligado:** Gateway criado às 21:55 e parado às 22:21 (~26 min). Custo estimado: ~US$ 0,50 a 0,90. Conferir o real no Cost Management em 48 h.
+- **Linha do tempo:**
+  - as VMs (`D8ds_v6` + `D2ds_v6`) levaram **~11 min** em `WAITING_FOR_RESOURCES`;
+  - o Gateway conectou via TLS e encontrou as tabelas em segundos;
+  - o snapshot inicial (pipeline serverless) levou ~2 min;
+  - as **10 tabelas do SalesLT** chegaram em `adw_dev.bronze` como streaming tables, sem nenhum WARN ou ERROR.
+- **Teste de SCD2:** o telefone de um cliente foi alterado na origem e, após ~3 min, uma segunda execução da ingestão gerou 2 linhas: a antiga com `__END_AT` preenchido e a nova com `__END_AT` nulo.
+- **Problema resolvido:** o `pipelines create` falhou com `name "" is not a valid name`. A API ignora `connection_id` no `gateway_definition` e exige **`connection_name`**. A validação falhou antes de criar qualquer coisa, então não houve custo.
+- **Confirmado:** o bloco `clusters` do JSON é respeitado (as VMs escolhidas foram usadas).
+- **Aprendizados:**
+  - `__START_AT` e `__END_AT` são structs com a **versão do CT** (`__cdc_internal_value`), não datas. `__cdc_timestamp_value` vem nulo, porque o CT não registra horário. Para vigência por data na silver, usar outra coluna (por exemplo, `ModifiedDate`);
+  - o Unity Catalog grava os nomes de tabela em minúsculas; as colunas mantêm a grafia da origem;
+  - a origem traz `PasswordHash` e `PasswordSalt` em `customer`: candidatos à column mask do Módulo 7.
+- **Estado deixado:** o telefone do cliente 1 ficou alterado na origem (pode ser restaurado no Módulo 5, gerando nova versão).
+
 ### 07/12/2026 — Identidade da ingestão: Service Principal com OAuth M2M
 - **Situação:** a connection do Unity Catalog para o SQL Server usa OAuth M2M com um Service Principal do Entra ID, que é usuário dedicado no banco, sem senha SQL.
 - **Por quê:** identidade de aplicação desvinculada de pessoas, com permissões mínimas no banco.

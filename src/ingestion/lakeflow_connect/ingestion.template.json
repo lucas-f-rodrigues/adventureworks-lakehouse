@@ -1,0 +1,21 @@
+{
+  "name":"ingestion_adw_dev_sqlserver", 
+  "continuous": false, 
+  "serverless": true, 
+  "channel":"CURRENT", 
+  "catalog": "adw_dev",
+  "schema": "bronze",
+  "ingestion_definition": {
+    "ingestion_gateway_id": "<gateway_pipeline_id>",
+    "table_configuration": { "scd_type": "SCD_TYPE_2" },
+    "objects": [ 
+        { "schema": { 
+            "source_catalog":"<source_catalog>", 
+            "source_schema":"SalesLT", 
+            "destination_catalog":"adw_dev", 
+            "destination_schema":"bronze" 
+            } 
+        }
+     ]
+  }
+}

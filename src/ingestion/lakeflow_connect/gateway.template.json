@@ -1,0 +1,19 @@
+{
+  "name": "gateway_adw_dev_sqlserver",
+  "catalog": "adw_dev",
+  "schema": "ingestion_staging",
+  "gateway_definition": {
+    "connection_id": "<connection_id>",
+    "gateway_storage_catalog": "adw_dev",
+    "gateway_storage_schema": "ingestion_staging",
+    "gateway_storage_name": "gateway_staging"
+  },
+  "clusters": [
+    {
+      "label": "default",
+      "driver_node_type_id": "Standard_D8ds_v6",
+      "node_type_id": "Standard_D2ds_v6",
+      "num_workers": 1
+    }
+  ]
+}

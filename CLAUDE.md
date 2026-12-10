@@ -23,9 +23,13 @@ que NÃO vai para o Git:
   e espere minha confirmação.
 - Padrão: serverless em tudo. Pipelines sempre em modo triggered, nunca continuous.
 - O Gateway do Lakeflow Connect é compute clássico contínuo e caro: só ligamos com um
-  roteiro de teste pronto e ele é deletado na mesma sessão (máximo 1 hora).
-- Ao fim de cada sessão, lembre o checklist: Gateway deletado, nenhum pipeline continuous,
-  SQL Warehouse com auto stop curto, nenhum cluster all-purpose ligado.
+  roteiro de teste pronto, e ele é PARADO (não deletado) na mesma sessão (máximo 1 hora
+  ligado). Parar preserva a posição no Change Tracking (retenção de 30 dias) e o histórico SCD2.
+- Enquanto o Gateway estiver ligado, avise no topo de cada resposta e lembre de pará-lo
+  antes de encerrar.
+- Ao fim de cada sessão, lembre o checklist: Gateway parado e nenhuma VM do Gateway no
+  portal do Azure, nenhum pipeline continuous, SQL Warehouse com auto stop curto, nenhum
+  cluster all-purpose ligado.
 
 ## Segurança (repositório público)
 
@@ -42,8 +46,10 @@ que NÃO vai para o Git:
 
 ## Convenções do projeto
 
-- Catálogos: adw_dev e adw_prod, cada um com os schemas bronze, silver e gold
-  e o Volume bronze.landing.
+- Catálogos: adw_dev e adw_prod, cada um com os schemas bronze, silver, gold e
+  ingestion_staging, e o Volume bronze.landing.
+- ingestion_staging guarda só o staging do Gateway do Lakeflow Connect (Volume criado e
+  gerenciado pelo próprio Gateway). Não é camada do medallion: não recebe dados de negócio.
 - Estrutura: databricks.yml, resources/, src/ingestion, src/pipeline, src/quality,
   src/governance, labs/, docs/.
 - Toda decisão importante e todo problema resolvido vão para docs/diario_de_decisoes.md.

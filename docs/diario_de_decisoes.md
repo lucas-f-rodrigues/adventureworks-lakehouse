@@ -1,0 +1,153 @@
+# Diário de decisões
+
+Registro das decisões técnicas e dos problemas resolvidos ao longo do projeto.
+Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porquê.
+
+> Repositório público: nenhum valor de ambiente (URL do workspace, nomes de servidor,
+> IDs, nomes de Service Principal, IPs) é registrado aqui.
+
+---
+
+## Módulo 1 — Fundação
+
+### 04/12/2026 — Volume `landing` como managed
+- **Decisão:** o Volume `bronze.landing` é managed, não external.
+- **Por quê:** o produtor dos arquivos (o script gerador de pedidos) roda dentro do Databricks, então não há sistema externo que precise escrever num caminho de storage próprio.
+
+### 07/12/2026 — Bundle escrito à mão, sem `databricks bundle init`
+- **Decisão:** `databricks.yaml` e `resources/` escritos do zero.
+- **Alternativa:** gerar o esqueleto com `bundle init default-python` e limpar.
+- **Por quê:** objetivo de aprendizado; o init é só um gerador de arquivos e não cria estado no workspace.
+
+### 07/12/2026 — Workspace via profile da CLI, não `host` no YAML
+- **Decisão:** cada target usa `workspace.profile` (`dev` / `prod`); a URL fica só no `~/.databrickscfg`.
+- **Alternativa:** `workspace.host` no YAML ou variável de ambiente `DATABRICKS_HOST`.
+- **Por quê:** repositório público; a URL do workspace não pode ir para o Git.
+
+### 07/12/2026 — Valores sensíveis do bundle por variável sem default
+- **Decisão:** IDs como o do Service Principal de prod são variáveis **sem default**; o valor real vem de `.databricks/bundle/<target>/variable-overrides.json` (pasta já no `.gitignore`).
+- **Alternativas:** `lookup` (exigiria o nome do SP no código); `--var` ou `BUNDLE_VAR_*` (também válidos, mas fáceis de esquecer).
+- **Por quê:** sem default, o `validate` falha cedo se o valor faltar (fail fast).
+- **Problema resolvido:** variável sem default é obrigatória em **todos** os targets, inclusive nos que não a usam. O target `dev` recebe um valor fictício só para satisfazer a validação.
+
+### 07/12/2026 — `root_path` de prod em `/Workspace/Shared` (provisório)
+- **Contexto:** o `validate -t prod` avisa que `/Workspace/Shared` é gravável por todos os usuários.
+- **Decisão:** aceitar o aviso por enquanto (workspace de uso individual).
+- **Pendência:** no CI/CD (Módulo 8), com o deploy feito pelo Service Principal, mover para `/Workspace/Users/${workspace.current_user.userName}/.bundle/...`, que fica restrito ao SP e aos admins.
+
+### 07/12/2026 — Job de smoke test em serverless
+- **Decisão:** `hello_job` com `spark_python_task` em serverless, só para validar o ciclo `validate → deploy → run`.
+- **Problemas resolvidos:**
+  - script Python em serverless exige o bloco `environments` no nível do job, referenciado na task por `environment_key`;
+  - caminhos em `resources/*.yml` são relativos ao próprio YAML (`../src/hello.py`);
+  - `bundle run` usa a **chave** do recurso, não o `name`.
+
+---
+
+## Módulo 2 — Ingestão
+
+### 07/12/2026 — Preparar tudo antes de ligar o Gateway
+- **Decisão:** o Gateway do Lakeflow Connect só é ligado quando todas as etapas que não dependem dele estiverem prontas e verificadas (origem, rede, connection, JSONs, roteiro da sessão).
+- **Por quê:** o Gateway é compute clássico contínuo; cada problema descoberto com ele ligado custa dinheiro.
+
+### 07/12/2026 — Parar o Gateway em vez de deletar
+- **Decisão:** ao fim de cada sessão o Gateway é **parado**, não deletado. Enquanto estiver ligado, o aviso aparece em toda resposta, com lembrete para pará-lo.
+- **Alternativa:** deletar o Gateway (regra original do projeto).
+- **Por quê:** parar desprovisiona a VM (sem custo de compute) e preserva a posição de leitura no Change Tracking. Um Gateway novo começaria do zero e forçaria full refresh, perdendo o histórico SCD2 que o Módulo 5 quer demonstrar.
+- **Risco aceito:** ligar por engano e esquecer. Mitigação: checklist de fim de sessão e alerta de orçamento no Azure.
+
+### 07/12/2026 — Retenção do Change Tracking em 30 dias
+- **Decisão:** `CHANGE_RETENTION` de 2 para 30 dias, com `AUTO_CLEANUP` ligado.
+- **Por quê:** a documentação orienta usar o maior tempo em que o Gateway pode ficar parado. Entre os Módulos 2 e 5 são cerca de 3 semanas; passado o prazo de retenção, o full refresh é obrigatório e o histórico SCD2 se perde.
+- **Custo:** tabelas internas do CT um pouco maiores; desprezível nesse banco.
+
+### 07/12/2026 — Desligar o CDC nativo e usar só Change Tracking
+- **Contexto:** o CDC estava habilitado no banco (8 tabelas) por um projeto antigo, em paralelo com o CT.
+- **Decisão:** `sys.sp_cdc_disable_db`; manter apenas o CT.
+- **Por quê:** todas as tabelas do SalesLT têm primary key, então o CT é suficiente e mais leve. Dois mecanismos ligados geram overhead e confundem o diagnóstico.
+
+### 07/12/2026 — Script de utilidades do Lakeflow Connect: upgrade de 1.5 para 1.7
+- **Decisão:** reinstalar o script oficial na versão 1.7, sem nenhuma alteração.
+- **Por quê:** a versão do banco estava defasada em relação à documentação; o upgrade não exige full refresh.
+- **Problemas resolvidos:**
+  - na 1.7 a função de versão é `dbo.lakeflowUtilityVersion()`, sem sufixo; consultar `..._1_7()` dá erro mesmo com o upgrade feito;
+  - a tabela de auditoria `_1_5` não é migrada pelo script principal, só pelo `lakeflowSetupChangeTracking`.
+- **Aprendizado:** ler o script antes de rodar revelou comportamentos que a documentação não deixava claros.
+
+### 07/12/2026 → revisada em 09/12/2026 — Captura de DDL: ligada e depois removida
+- **07/12:** setup rodado com `@CreateDdlSupportingObjects = 1` (tabela de auditoria e trigger `FOR ALTER_TABLE` migrados de 1.5 para 1.7), supondo que eles eram necessários para a evolução de schema sem full refresh.
+- **09/12, correção após ler a documentação atual:** na 1.7 esses objetos *"are no longer required for automatic schema evolution and are off by default"*. O valor precisa bater com a configuração do pipeline, mas a documentação não diz qual campo do pipeline corresponde a ele.
+- **Decisão:** `EXEC dbo.lakeflowSetupChangeTracking @Mode = 'CLEANUP'`, voltando ao padrão documentado. O CT das tabelas, as permissões e a retenção não são afetados.
+- **Por quê:** os objetos não trazem benefício documentado na 1.7 e criavam o risco de a validação falhar com o Gateway ligado.
+- **Aprendizado:**
+  - **registrar** uma mudança de schema não é o mesmo que o conector conseguir **aplicá-la**;
+  - suportado sem full refresh: coluna nova e coluna removida;
+  - exigem full refresh em qualquer cenário: mudança de tipo e renomeação de coluna;
+  - antes da 1.7, o registro (com a posição no CT) era o que permitia aplicar coluna nova e removida na ordem certa.
+
+### 09/12/2026 — SCD tipo 2 com Change Tracking
+- **Decisão:** `scd_type: SCD_TYPE_2` no nível do pipeline, valendo para todas as tabelas do SalesLT.
+- **Ressalva da documentação:** *"With CT, changes between reads aren't kept; use CDC for complete history."* O CT informa só que a linha mudou, e o Gateway lê o valor atual. Várias mudanças entre duas leituras do Gateway viram uma só versão. O valor anterior (já no bronze) e o atual são preservados; os intermediários se perdem.
+- **Consequência para o Módulo 5:** fazer as alterações na origem com o Gateway **ligado** e com alguns minutos entre elas. Mudanças feitas com o Gateway parado chegam como uma única versão.
+- **Quando usar CDC em vez de CT:** quando toda versão intermediária importa (por exemplo, auditoria financeira), aceitando mais carga no banco de origem.
+
+### 07/12/2026 — Escopo `SCHEMAS:SalesLT` no setup e nas permissões
+- **Decisão:** `lakeflowSetupChangeTracking` e `lakeflowFixPermissions` com `@Tables = 'SCHEMAS:SalesLT'`.
+- **Alternativa:** `ALL`, que incluiria as tabelas do `dbo` (BuildVersion, ErrorLog e objetos do Lakeflow).
+- **Por quê:** menor privilégio; o escopo da configuração é igual ao escopo da ingestão.
+- **Também descartado:** `db_datareader` para o SP, sugerido pelo script, porque dá leitura no banco inteiro.
+- **Problema evitado:** um nome sem schema (`'Address'`) é interpretado como `dbo.Address` e não processa nada, sem erro.
+- **Procedimento para tabela nova:** o escopo é resolvido na hora da execução. Uma tabela criada depois exige rodar os dois procedures de novo e incluí-la no pipeline.
+
+### 07/12/2026 — Rede: acesso do Gateway pela exceção de serviços do Azure
+- **Decisão:** manter o acesso público restrito a redes selecionadas, com a exceção "Permitir que serviços e recursos do Azure acessem este servidor".
+- **Alternativas:** regra de firewall com IP de saída fixo do workspace (NAT gateway) ou private endpoint.
+- **Por quê:** custo zero num projeto de estudo. A exceção libera qualquer recurso do Azure (inclusive de outros clientes), ainda exigindo autenticação. Em produção, o caminho seria private endpoint.
+
+### 07/12/2026 — Staging do Gateway num schema próprio: `ingestion_staging`
+- **Decisão:** o Gateway grava o staging em `adw_<env>.ingestion_staging`; o Volume dentro dele é criado e gerenciado pelo próprio Gateway.
+- **Alternativas:** schema `bronze` (comum na documentação); reaproveitar o Volume `bronze.landing` (descartado de cara).
+- **Por quê:**
+  - o bronze fica só com dados de negócio, e os grants do Módulo 7 não expõem os arquivos internos do Gateway;
+  - o `landing` é a origem do Auto Loader: arquivos do Gateway ali seriam lidos como pedidos do marketplace;
+  - os dois Volumes têm donos e ciclos de vida diferentes.
+- **Consequência:** a convenção de schemas passa a ser `bronze`, `silver`, `gold` e `ingestion_staging`.
+
+### 07/12/2026 — Problema: Gateway antigo ligado em loop de falhas
+- **Achado:** no checklist de fim de sessão, o Gateway do projeto anterior (staging em `prod_cdc.bronze`) estava em modo contínuo e `RUNNING`. Ele falhava e reiniciava a cada ~10 minutos desde pelo menos 27/10/2026 (mais de 6.000 tentativas; o histórico vai além disso).
+- **Ação:** Gateway parado com `databricks pipelines stop`; estado confirmado como `IDLE`. Nada foi apagado.
+- **Causa (08/12):** `Failed to create a pipeline cluster: Node type Standard_D2s_v7 is not supported`. O Gateway antigo tinha cluster fixo (worker `D2s_v7` + driver `D8s_v7`), e o tipo de worker não é aceito no workspace.
+- **Custo:** desprezível. O cluster nunca chegava a ser criado (sem VM), o que bate com a análise de custo do Azure, que mostrou só o banco.
+- **Lição para o Gateway novo:** o tipo de VM precisa estar na lista `databricks clusters list-node-types` **e** ter quota na assinatura (item C1).
+- **Pendência:** decidir se o Gateway antigo e o pipeline `prod_cdc` serão removidos, conferindo antes se a remoção apaga as tabelas.
+- **Aprendizado:** um pipeline contínuo que falha não fica parado, ele reinicia sozinho. O checklist de custo precisa verificar o **estado** dos pipelines pela CLI, não só lembrar do que foi ligado na sessão.
+
+### 08/12/2026 — VM do Gateway: família Ddsv6 (driver 8 vCPUs + 1 worker de 2 vCPUs)
+- **Decisão:** driver `Standard_D8ds_v6` e um worker `Standard_D2ds_v6`, declarados no bloco `clusters` do JSON do Gateway.
+- **Restrições:**
+  - a documentação pede driver com no mínimo 8 vCPUs e o menor worker possível;
+  - a assinatura tem 10 vCPUs regionais, todos disponíveis na família Ddsv6;
+  - o tipo precisa constar em `databricks clusters list-node-types`.
+- **Alternativas:** família Dadsv6 (AMD, geralmente mais barata, mas sem quota confirmada); driver Dsv7 com worker v6 (exigiria quota em duas famílias); zero workers (não documentado para o Gateway, arriscado testar com a VM ligada).
+- **Consequência:** durante a sessão, a quota de compute clássico fica 100% ocupada. O serverless não é afetado, porque não consome quota da assinatura.
+- **Custo estimado (preços públicos de 08/12/2026, East US):**
+  - VMs: US$ 0,62/h (driver 0,498 + worker 0,125);
+  - DBUs: cerca de 2 a 2,5 DBU/h a US$ 0,30–0,54/DBU;
+  - total de **~US$ 1,20 a 2,00 por hora** (~R$ 7 a 12), com o boot da VM incluído no tempo cobrado.
+  - Comparar com o valor real no Cost Management 24 a 48 horas depois da sessão.
+- **Regiões diferentes:** o workspace está em East US e o banco em West US 2. Há cobrança de transferência entre regiões e mais latência, ambas desprezíveis para o volume do SalesLT. Em produção, origem e workspace ficariam na mesma região.
+
+### 09/12/2026 — Convenção de nomes: `<tipo>_<projeto>_<ambiente>_<origem>`
+- **Decisão:** Gateway `gateway_adw_dev_sqlserver`; o pipeline de ingestão segue o par `ingestion_adw_dev_sqlserver`.
+- **Alternativa descartada:** `adventureworks_lakehouse`, que não diz o tipo nem o ambiente e colide com o nome do bundle.
+- **Por quê:**
+  - reconhecer de relance o que está ligado (e cobrando);
+  - agrupar por tipo na ordenação;
+  - escalar para prod sem ambiguidade.
+- **Aprendizado:** nome de exibição não liga nada. Peças se conectam por chave ou ID explícito (`environment_key`, `connection_id`, `ingestion_gateway_id`).
+
+### 07/12/2026 — Identidade da ingestão: Service Principal com OAuth M2M
+- **Situação:** a connection do Unity Catalog para o SQL Server usa OAuth M2M com um Service Principal do Entra ID, que é usuário dedicado no banco, sem senha SQL.
+- **Por quê:** identidade de aplicação desvinculada de pessoas, com permissões mínimas no banco.
+- **Validade do client secret:** expira em 16/02/2027, pouco depois do fim previsto do projeto. Se o cronograma atrasar, renovar o secret e atualizar a connection antes de ligar o Gateway.
+- **Aprendizado:** o secret fica no **Registro de aplicativo** (a definição da aplicação), não no **Aplicativo empresarial** (o Service Principal, a instância no tenant). "SP ativo" não significa "secret válido".

@@ -209,3 +209,13 @@ Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porqu
   2. **Escrita:** `DELTA_METADATA_MISMATCH`. A tabela Delta tem o próprio schema e recusa colunas novas por padrão.
 - **Decisão:** `.option("mergeSchema", "true")` no `writeStream`. Funcionou em serverless com Unity Catalog, apesar de a mensagem citar Table ACLs e sugerir `ALTER TABLE`, que fica como alternativa se um dia isso for bloqueado.
 - **Resultado:** as linhas antigas ficaram com `coupon_code` nulo e as novas, preenchido. Não foi preciso reprocessar nada.
+
+### 11/12/2026 — Lab: comparação de formas de ingestão
+- **Arquivo:** `labs/lab_comparacao_ingestao.sql`. A connection e o banco aparecem como placeholders.
+- **Resultados:**
+  - `read_files` → 404 linhas a cada consulta, porque não guarda estado;
+  - COPY INTO → 404 linhas na primeira execução e 0 na segunda. O controle é **por arquivo** e fica no log da tabela Delta de destino;
+  - Federation → o cliente 1 aparece só com o telefone atual, sem histórico.
+- **Problema resolvido:** `COPY_INTO_SOURCE_SCHEMA_INFERENCE_FAILED`. O COPY INTO não entra nas subpastas sozinho; resolvido com `PATTERN = '*/*.json'`. Desligar o `emptySourceCheck` só esconderia o erro e carregaria zero linhas.
+- **Conclusão:** Auto Loader para os arquivos do marketplace e Lakeflow Connect para o ERP. A Federation fica para consulta pontual, porque mostra só o estado atual e acorda o Azure SQL a cada consulta.
+- **Limpeza:** o foreign catalog foi apagado, e a connection continua existindo. A tabela `bronze.pedidos_copy_into` foi criada no bronze por engano e deve ser apagada.

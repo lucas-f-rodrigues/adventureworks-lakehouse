@@ -19,6 +19,7 @@ query = (spark.readStream
     .withColumn("_ingested_at", F.current_timestamp())
  .writeStream
     .option("checkpointLocation", checkpoint)           # onde guarda quais arquivos já leu
+    .option("mergeSchema", "true")   # deixa a tabela Delta ganhar as colunas novas?
     .trigger(availableNow=True)                    # processa o que tem e desliga
     .toTable(f"{catalogo}.bronze.pedidos_marketplace_raw"))
 

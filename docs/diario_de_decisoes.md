@@ -201,4 +201,11 @@ Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porqu
   - catálogo por widget e `awaitTermination()`, para ficar pronto para virar Job.
 - **Resultado:** o preço `"1431,50"` ficou nulo em `unit_price` e o valor original foi para o `_rescued_data`. Sem o hint, a coluna seria inferida como string, e o erro passaria despercebido até a silver.
 - **Problema evitado na revisão:** `cloadFiles` em vez de `cloudFiles`. O Spark **ignora opções desconhecidas sem dar erro**, então o código rodaria sem os hints e sem a inferência de tipos.
-- **Pendente:** os testes de reexecução sem arquivo novo (checkpoint) e de coluna nova `coupon_code` (evolução de schema com `addNewColumns`).
+
+### 11/12/2026 — Testes do Auto Loader: checkpoint e evolução de schema
+- **Checkpoint:** reexecutar sem arquivo novo manteve as 202 linhas. Cada arquivo entra uma única vez (exactly-once), então dá para agendar sem medo de duplicar o bronze.
+- **Evolução de schema:** o gerador passou a mandar `coupon_code`. Foram duas falhas, de **duas camadas diferentes**:
+  1. **Leitura:** `UNKNOWN_FIELD_EXCEPTION`. No modo padrão `addNewColumns`, o Auto Loader grava o schema novo no `schemaLocation` e para o stream, porque o schema de um stream em execução é fixo. A própria mensagem avisa: "can be fixed by an automatic retry". Em Job, isso pede **retry** configurado na task.
+  2. **Escrita:** `DELTA_METADATA_MISMATCH`. A tabela Delta tem o próprio schema e recusa colunas novas por padrão.
+- **Decisão:** `.option("mergeSchema", "true")` no `writeStream`. Funcionou em serverless com Unity Catalog, apesar de a mensagem citar Table ACLs e sugerir `ALTER TABLE`, que fica como alternativa se um dia isso for bloqueado.
+- **Resultado:** as linhas antigas ficaram com `coupon_code` nulo e as novas, preenchido. Não foi preciso reprocessar nada.

@@ -108,6 +108,7 @@ def gerar_pedido(seq):
         "items": itens,
         "payment_method": rng.choice(["credit_card", "credit_card", "debit_card", "paypal", "gift_card"]),
         "currency": "USD",
+        "coupon_code": rng.choice([None, None, None, "BLACKFRIDAY", "FRETEGRATIS"]),
     }
 
 

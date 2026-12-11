@@ -167,3 +167,38 @@ Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porqu
 - **Por quê:** identidade de aplicação desvinculada de pessoas, com permissões mínimas no banco.
 - **Validade do client secret:** expira em 16/02/2027, pouco depois do fim previsto do projeto. Se o cronograma atrasar, renovar o secret e atualizar a connection antes de ligar o Gateway.
 - **Aprendizado:** o secret fica no **Registro de aplicativo** (a definição da aplicação), não no **Aplicativo empresarial** (o Service Principal, a instância no tenant). "SP ativo" não significa "secret válido".
+
+### 10/12/2026 — Gerador de pedidos do marketplace
+- **Decisão:** notebook `src/ingestion/gerar_pedidos_marketplace.py`, rodando em serverless.
+  - Lê clientes (com endereço) e produtos do bronze, só a versão vigente do SCD2 (`__END_AT IS NULL`).
+  - Grava JSON Lines em `/Volumes/<catalogo>/bronze/landing/marketplace/pedidos/<data>/`.
+- **Formato:**
+  - `order_id` com prefixo `MKT-`, para não colidir com o `SalesOrderID` do ERP na gold;
+  - `shipping_address` aninhado, para a análise por região dos dois canais;
+  - `items` como lista, como Header e Detail no ERP.
+- **Erros de propósito** (taxa padrão de 5%), cada um com o tratamento previsto na silver:
+  - cliente inexistente ou nulo → DROP;
+  - produto inexistente → DROP ou quarentena;
+  - e-mail inválido → warn;
+  - pedido duplicado → dedup;
+  - preço em texto com vírgula → `_rescued_data`;
+  - quantidade negativa → FAIL UPDATE. Fica **desligada por padrão**, porque para o pipeline inteiro.
+- **Detalhes de design:**
+  - um endereço por cliente via `row_number()` numa window, preferindo "Shipping", com o `AddressID` como desempate (determinístico);
+  - o inner join limita o sorteio aos clientes que têm endereço;
+  - `orderBy` antes do `collect()`, para a `seed` reproduzir os sorteios;
+  - o horário da execução (`lote`) entra no `order_id`, para que duas execuções no mesmo dia não gerem duplicatas sem querer.
+- **Primeira execução:** 202 linhas (200 pedidos + 2 duplicatas) e 14 erros injetados (7%, variação normal da amostra).
+- **Observação:** a data padrão é a de hoje **em UTC**. Às 22h no Brasil (UTC-3), a pasta já sai com o dia seguinte. Isso é coerente com o `order_timestamp` em UTC.
+
+### 10/12/2026 — Auto Loader dos pedidos: `bronze.pedidos_marketplace_raw`
+- **Decisão:** notebook `src/ingestion/autoloader_pedidos.py` com `trigger(availableNow=True)`: processa os arquivos novos e desliga, o equivalente "triggered" do streaming.
+- **Escolhas:**
+  - `load` em `marketplace/pedidos`; as pastas de data são encontradas sozinhas, porque o Auto Loader percorre as subpastas;
+  - checkpoint e `schemaLocation` em `landing/_checkpoints/<tabela>`, **um por stream** e **fora** da pasta lida;
+  - `schemaHints` `items.element.unit_price DECIMAL(10,2)`, com decimal para dinheiro e `.element` para chegar no campo dentro do array;
+  - colunas técnicas com prefixo `_`: `_source_file` (o caminho completo, com a pasta da data) e `_ingested_at`;
+  - catálogo por widget e `awaitTermination()`, para ficar pronto para virar Job.
+- **Resultado:** o preço `"1431,50"` ficou nulo em `unit_price` e o valor original foi para o `_rescued_data`. Sem o hint, a coluna seria inferida como string, e o erro passaria despercebido até a silver.
+- **Problema evitado na revisão:** `cloadFiles` em vez de `cloudFiles`. O Spark **ignora opções desconhecidas sem dar erro**, então o código rodaria sem os hints e sem a inferência de tipos.
+- **Pendente:** os testes de reexecução sem arquivo novo (checkpoint) e de coluna nova `coupon_code` (evolução de schema com `addNewColumns`).

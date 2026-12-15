@@ -275,3 +275,19 @@ Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porqu
   - **Solução:** `bundle run --full-refresh pedidos_marketplace`. Mudar **como** uma tabela é calculada pede full refresh, e aqui isso é seguro, porque a origem tem todos os dados.
 - **Resultado:** 602 validados, 7 duplicatas, **595 na final = 595 pedidos únicos**. As duplicatas idênticas, com a mesma chave e o mesmo `_ingested_at`, foram resolvidas sem erro.
 - **Cuidado:** se duas versões **diferentes** chegarem com a mesma sequência, a escolha é arbitrária. A coluna do `SEQUENCE BY` precisa desempatar de verdade.
+
+### 14/12/2026 — Itens do marketplace e resgate do preço
+- **Decisão:** `itens_pedido_marketplace` como **materialized view** lendo de `pedidos_marketplace` (deduplicada). Uma streaming table falharia, porque o destino do AUTO CDC recebe MERGE. Ler da validada obrigaria a deduplicar de novo, item por item.
+  - **Regra reforçada:** a escolha entre streaming table e MV depende de a fonte receber updates, não da camada.
+- **Explode:** `LATERAL VIEW posexplode(items) AS posicao, item`. A posição serve de chave (`order_id` + `posicao`) e liga o item ao resgate.
+- **Resgate do preço:** o `_rescued_data` guarda uma **lista paralela** à `items`. Na mesma posição, o item válido aparece nulo e o item com problema traz o valor original.
+  - Uma CTE converte o JSON com `from_json(_rescued_data, 'struct<items: array<struct<unit_price: string>>>')`.
+  - O preço vem de `element_at(resgate.items, posicao + 1).unit_price` (o `element_at` começa em 1), passa por `replace(',', '.')` e é convertido para `DECIMAL(10,2)`.
+  - Um `coalesce` usa o preço normal e cai no resgatado só quando precisa.
+- **Expectations:** `quantity > 0` → FAIL UPDATE, que é o "valor negativo → FAIL" do plano; `unit_price IS NOT NULL` → warn.
+- **Resultado:** 0 itens sem preço e 0 violações. O preço em texto foi recuperado, não perdido.
+- **Armadilhas da revisão:**
+  - `valor_total = ...` no `SELECT` é uma **comparação** (gera booleano); o certo é `... AS valor_total`;
+  - `IF NOT EXISTS` numa MV de pipeline faria a tabela nunca ser atualizada;
+  - `valor_total` convertido para `DECIMAL(12,2)`, porque a conta com `discount` (double) resultaria em double.
+- **Limitação conhecida:** o `replace` não trata separador de milhar (`"1.431,50"`). O gerador não produz esse caso.

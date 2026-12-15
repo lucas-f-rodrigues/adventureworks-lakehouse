@@ -27,3 +27,34 @@ FROM STREAM(pedidos_marketplace_validados)
 KEYS (order_id)
 SEQUENCE BY _ingested_at
 STORED AS SCD TYPE 1;
+
+
+CREATE OR REFRESH MATERIALIZED VIEW itens_pedido_marketplace(
+    CONSTRAINT quantidade_positiva EXPECT (quantity > 0 ) ON VIOLATION FAIL UPDATE,
+    CONSTRAINT valor_existente EXPECT (unit_price is not null) 
+)
+AS
+WITH pedidos as (
+    SELECT 
+        order_id,
+        order_timestamp,
+        items,
+        from_json(_rescued_data,
+                    'struct<items: array<struct<unit_price: string>>>') as resgate
+    FROM pedidos_marketplace
+)
+
+SELECT
+    order_id,
+    posicao, 
+    order_timestamp,
+    item.product_id as product_id, 
+    item.quantity as quantity, 
+    coalesce(
+    item.unit_price,                                          -- o preço normal, quando existe
+    CAST(replace(element_at(p.resgate.items, posicao + 1).unit_price, ',', '.') AS DECIMAL(10,2))  -- senão, o resgatado: "1431,50" → 1431.50
+    ) AS unit_price,
+    item.discount as discount,
+    CAST(quantity * unit_price * (1 - discount) AS DECIMAL(12,2)) AS valor_total
+from pedidos p 
+LATERAL VIEW posexplode(p.items) AS posicao, item;

@@ -291,3 +291,26 @@ Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porqu
   - `IF NOT EXISTS` numa MV de pipeline faria a tabela nunca ser atualizada;
   - `valor_total` convertido para `DECIMAL(12,2)`, porque a conta com `discount` (double) resultaria em double.
 - **Limitação conhecida:** o `replace` não trata separador de milhar (`"1.431,50"`). O gerador não produz esse caso.
+
+### 14/12/2026 — Clientes e produtos do ERP na silver
+- **Decisão:** `clientes` e `produtos` como **materialized views** com `__END_AT IS NULL`, ou seja, a versão vigente.
+- **Alternativas descartadas:**
+  - **AUTO CDC:** precisa de uma fonte de *eventos* de mudança, e o bronze do ERP é uma tabela de *estado* (o Lakeflow Connect já aplicou o CDC). Seria preciso ler o change data feed;
+  - **streaming com `skipChangeCommits`:** no SCD2, o update da versão antiga e a inserção da nova vêm no mesmo commit, então a versão nova seria ignorada em silêncio.
+- **Desvio do plano:** o plano previa AUTO CDC para `silver.clientes`. Ele foi usado onde se encaixa, nos pedidos do marketplace.
+- **Escolhas:**
+  - `PasswordHash` e `PasswordSalt` **não vão para a silver**. É minimização de dados: o que não existe não vaza, e nenhuma análise precisa deles. A máscara do Módulo 7 fica para e-mail e telefone;
+  - em `produtos`, a categoria e a categoria pai vêm por **LEFT JOIN**, com o filtro `__END_AT` **no `ON`** (filtro do lado opcional de um LEFT JOIN vai no `ON`, senão vira INNER). Cada tabela SCD2 tem o próprio filtro, senão uma categoria renomeada duplicaria os produtos;
+  - **snake_case em inglês** em toda a silver (`customer_id`, `list_price`...), igual ao marketplace, para a gold unir os canais sem renomear.
+- **Resultado:** 847 clientes (o bronze tem 848 linhas; a versão antiga do cliente 1 ficou de fora), 295 produtos, todos com categoria, e o telefone atual do cliente 1.
+- **Limitação:** clientes em SCD1 atribuem vendas antigas à região **atual** do cliente. Para a região da época, a gold precisaria de uma dimensão SCD2 e um JOIN por período.
+
+### 14/12/2026 — Cliente e produto inexistentes
+- **Cliente:** LEFT JOIN da validada com `clientes` e a expectation `cliente_existe` → DROP. A `cliente_informado` (nulo) foi mantida separada: são **duas métricas**, para dois problemas diferentes na origem.
+- **Produto:** LEFT JOIN dos itens com `produtos` e a expectation `produto_existe` → **warn**. O cliente pagou, então é receita: com DROP, o faturamento do marketplace não bateria com o repasse do parceiro. A coluna `_produto_existe` fica na tabela, para a gold mostrar "produto não cadastrado".
+- **Detalhes técnicos:**
+  - o `LATERAL VIEW` vem depois de todos os JOINs do `FROM`, então foi preciso explodir numa CTE e juntar com `produtos` no SELECT final;
+  - `COLUMNS * EXCEPT (_cliente_existe)` no AUTO CDC, porque depois do DROP a coluna é sempre verdadeira. Na sintaxe, `COLUMNS` vem **antes** do `STORED AS`;
+  - a ordem das tabelas no arquivo não importa, porque o pipeline monta o grafo de dependências.
+- **Full refresh de tudo (`--full-refresh-all`):** a expectation nova só valeria para linhas novas, e o AUTO CDC não apaga sozinho. É seguro aqui porque tudo é recalculável a partir do bronze. Não seria no pipeline de ingestão do Lakeflow Connect, que perderia o histórico do SCD2.
+- **Resultado:** validados 602 → **590** (12 clientes inexistentes barrados), pedidos 595 → **583** (590 − 7 duplicatas) e **5 itens** sem cadastro, mantidos com o warn.

@@ -24,3 +24,11 @@ resources:
           max_retries: 1
           min_retry_interval_millis: 10000
 
+        - task_key: atualizar_silver
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.pipeline_silver_gold.id}   # o ID do pipeline do próprio bundle
+          depends_on:
+            - task_key: autoloader_pedidos
+          max_retries: 1
+          min_retry_interval_millis: 60000    # 1 minuto: falha passageira costuma precisar de um tempo
+

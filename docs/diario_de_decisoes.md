@@ -339,3 +339,20 @@ Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porqu
 - **JOINs:** LEFT, com o filtro `__END_AT` do lado opcional no `ON`. Um INNER faria sumir em silêncio um pedido sem endereço ou um item sem header; com LEFT, a falha vira `NULL` e pode ser medida.
 - **Resultado:** 32 pedidos, 0 sem endereço, 542 itens (= bronze, o JOIN não multiplicou linhas), 0 itens sem pedido, **0 divergências de valor**.
 - **Questão em aberto para a gold:** os 32 pedidos do ERP são todos de **01/06/2008**, e o marketplace é de 2026. A silver fica fiel à origem; o tratamento das datas será decidido no Módulo 4.
+
+### 15/12/2026 — Relatório de qualidade pelo event log
+- **Decisão:** a consulta `src/quality/relatorio_qualidade.sql` lê o `event_log(TABLE(...))` do pipeline, desmonta o JSON `details:flow_progress.data_quality.expectations` com `from_json` + `explode` e agrega com **uma linha por execução** (`update_id`), tabela e expectation. Fica fora de `src/pipeline/`, porque não é tabela do pipeline.
+- **Por que por execução, e não um total:**
+  - o event log conta as linhas **processadas** em cada execução, não as que estão na tabela;
+  - streaming table: só reporta quando processa linhas novas. Numa execução sem dados, ela não gera evento nenhum, então a falta de uma linha no relatório **não** significa zero falhas;
+  - materialized view: pode ser recalculada inteira e reportar tudo de novo. A `itens_pedido_marketplace` reportou 1.416/5 em três execuções seguidas; somando, daria 4.248 itens numa tabela de 1.421.
+- **Detalhes técnicos:**
+  - a CTE só desmonta, e a agregação fica na consulta final, porque o Spark não aceita agrupar por um generator (`explode`);
+  - `sum()` em vez de pôr as contagens no `GROUP BY`, que juntaria eventos com números iguais e perderia registros;
+  - `round(try_divide(falharam, passaram + falharam) * 100, 2)`: `try_divide` evita erro na divisão por zero, e o `* 100` vem **depois** da divisão.
+- **Leituras do resultado:**
+  - `email_valido`: 14 de 607 (2,31%), os 7 de cada lote gerado com erros;
+  - `cliente_existe`: 17 falhas = 12 clientes inexistentes + os 5 sem cliente. As expectations são avaliadas **de forma independente**, então a mesma linha conta em mais de uma. A soma das falhas não é o número de linhas descartadas; esse número é `607 − 590 = 17`;
+  - `valor_confere` do ERP: 0 de 542;
+  - o log guarda a evolução do pipeline: `pedidos_marketplace` com expectations antes de existir a `_validados`, e itens com 1.453 linhas antes da barreira de cliente.
+- **Fecha o Módulo 3.**

@@ -1,0 +1,26 @@
+resources:
+  jobs:
+    job_ingestao_marketplace:
+      name: job_adw_${bundle.target}_ingestao_marketplace
+
+      parameters:
+        - name: catalogo
+          default: ${var.catalog}     
+        - name: qtd_pedidos
+          default: "200"              
+      performance_target: STANDARD
+      timeout_seconds: 1800
+
+      tasks:
+        - task_key: gerar_pedidos
+          notebook_task:
+            notebook_path: ../src/ingestion/gerar_pedidos_marketplace.py
+        
+        - task_key: autoloader_pedidos
+          notebook_task:
+            notebook_path: ../src/ingestion/autoloader_pedidos.py
+          depends_on:
+            - task_key: gerar_pedidos
+          max_retries: 1
+          min_retry_interval_millis: 10000
+

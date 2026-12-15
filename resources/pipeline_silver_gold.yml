@@ -1,0 +1,11 @@
+resources:
+  pipelines:
+    pipeline_silver_gold:
+      name: pipeline_adw_silver_gold
+      catalog: ${var.catalog}
+      schema: silver
+      serverless: true
+      continuous: false
+      libraries:
+        - glob:
+            include: ../src/pipeline/**

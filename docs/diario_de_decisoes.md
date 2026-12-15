@@ -218,4 +218,60 @@ Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porqu
   - Federation → o cliente 1 aparece só com o telefone atual, sem histórico.
 - **Problema resolvido:** `COPY_INTO_SOURCE_SCHEMA_INFERENCE_FAILED`. O COPY INTO não entra nas subpastas sozinho; resolvido com `PATTERN = '*/*.json'`. Desligar o `emptySourceCheck` só esconderia o erro e carregaria zero linhas.
 - **Conclusão:** Auto Loader para os arquivos do marketplace e Lakeflow Connect para o ERP. A Federation fica para consulta pontual, porque mostra só o estado atual e acorda o Azure SQL a cada consulta.
-- **Limpeza:** o foreign catalog foi apagado, e a connection continua existindo. A tabela `bronze.pedidos_copy_into` foi criada no bronze por engano e deve ser apagada.
+- **Limpeza:** o foreign catalog foi apagado, e a connection continua existindo. A tabela `bronze.pedidos_copy_into`, criada no bronze por engano, foi apagada, e o notebook original (com valores reais) foi removido da máquina.
+
+### 14/12/2026 — Custo: notebooks interativos eram o maior gasto
+- **Situação:** em 11/12, o Databricks custou R$ 19,14. Pelo medidor no Cost Management:
+  - **R$ 15,50 em "Interactive Serverless Compute"**, ou seja, os notebooks;
+  - R$ 3,64 em "Automated Serverless Compute", as duas execuções do pipeline;
+  - nenhum custo de SQL Warehouse ou de VM. O "Standard v6" do notebook era a versão do ambiente serverless, não um cluster.
+- **Causa:** a sessão serverless do notebook continua ativa enquanto ele está conectado. Numa sessão de estudo longa, com pausas, isso soma. O DBU interativo também é mais caro que o automatizado.
+- **Decisões:**
+  - executar ingestão por **Job do bundle** (DBU automatizado), não pelo notebook. O notebook fica para desenvolver e explorar;
+  - consultas de conferência no **SQL Editor**, com um warehouse 2X-Small e auto stop de 5 min;
+  - desconectar o notebook ao terminar de usá-lo.
+- **Pendente:** liberar o acesso a `system.billing.usage`, que exige o admin do metastore, para acompanhar o custo por produto pelo próprio Databricks.
+
+### 14/12/2026 — Job de ingestão do marketplace no bundle
+- **Decisão:** `resources/job_ingestao_marketplace.yml` com duas tasks de notebook: `gerar_pedidos` → `autoloader_pedidos` (`depends_on`).
+- **Escolhas:**
+  - parâmetros no nível do Job (`catalogo`, `qtd_pedidos`) preenchem os widgets de mesmo nome em todas as tasks;
+  - `performance_target: STANDARD`: serverless mais barato, com subida mais lenta;
+  - `timeout_seconds: 1800`, como proteção contra Job travado cobrando;
+  - nome `job_adw_${bundle.target}_ingestao_marketplace`.
+- **Retry só no Auto Loader:** ele é **idempotente** (o checkpoint impede ler o mesmo arquivo de novo) e falha de propósito quando chega coluna nova. O gerador **não** é idempotente: um retry criaria outro arquivo e dobraria as vendas do dia, sem erro nenhum.
+- **Resultado:** primeira execução com sucesso.
+
+## Módulo 3 — Silver
+
+### 11/12/2026 — Pipeline declarativo da silver: primeira tabela
+- **Decisão:** `resources/pipeline_silver_gold.yml` (serverless, triggered, `catalog: ${var.catalog}`, schema `silver`) e `src/pipeline/silver.sql`.
+- **`silver.pedidos_marketplace`** é uma streaming table, porque o bronze do marketplace só recebe inserções. Tem três expectations: `customer_id` nulo → DROP; e-mail inválido → warn; `items` nulo ou vazio → FAIL UPDATE.
+- **Referência com duas partes** (`bronze.pedidos_marketplace_raw`): usa o catálogo do pipeline, então em prod lê de `adw_prod` sem nada fixo no código.
+- **Regra:** fonte que só recebe inserções → streaming table; fonte com UPDATE/DELETE (como o SCD2 do ERP) → materialized view ou AUTO CDC. Uma streaming table lendo o bronze do ERP falharia no primeiro update.
+- **Problemas resolvidos:**
+  - JOIN com `clientes` antes de a tabela existir → `TABLE_OR_VIEW_NOT_FOUND`. O JOIN fica para quando a `silver.clientes` existir no mesmo pipeline, que resolve a ordem pelo grafo de dependências;
+  - a expectation enxerga as **colunas de saída** do `SELECT`, não os aliases do `FROM` (`c.CustomerID` não funciona; é preciso trazer a coluna com um nome).
+- **Cliente inexistente:** LEFT JOIN com `clientes` + expectation na coluna trazida. Com INNER JOIN, o pedido sumiria sem aparecer nas métricas de qualidade.
+
+### 14/12/2026 — Primeira leitura das expectations
+- **Resultado:** bronze com 607 linhas e silver com 602. A `cliente_informado` (DROP) barrou 5 linhas (2 + 3), e a conta fecha.
+- **`email_valido` (warn):** pegou 7 linhas, que **continuam na tabela**. O warn só conta no event log. Faz sentido quando o problema não impede o uso: um e-mail inválido não afeta o faturamento.
+- **Incremental:** na segunda execução, a streaming table processou só o arquivo novo.
+
+### 14/12/2026 — Dedup dos pedidos do marketplace com AUTO CDC
+- **Decisão:** separar em duas etapas:
+  - `pedidos_marketplace_validados`: a streaming table com as expectations;
+  - `pedidos_marketplace`: `AUTO CDC ... KEYS (order_id) SEQUENCE BY _ingested_at STORED AS SCD TYPE 1`.
+- **Alternativas descartadas:**
+  - MV com `row_number()`: relê tudo a cada execução;
+  - `dropDuplicates` com watermark: o estado cresce, e uma duplicata fora da janela passa.
+  
+  O AUTO CDC é incremental, usa a própria tabela como "memória" das chaves e também resolve pedidos corrigidos e reenviados.
+- **`SEQUENCE BY _ingested_at`, não `order_timestamp`:** a hora da venda não muda quando o pedido é corrigido, então não diz qual versão é a mais nova. O ideal seria um `updated_at` da origem, que o marketplace não manda.
+- **Problema 1:** `bundle run` não envia código. A primeira execução "com sucesso" rodou a versão antiga do SQL. O fluxo certo é `bundle deploy; if ($?) { bundle run }`.
+- **Problema 2:** depois do deploy, a tabela final ficou com 602 linhas e 595 pedidos únicos, ou seja, a dedup não tinha funcionado.
+  - **Causa:** o pipeline aceitou a troca de streaming table comum para destino de AUTO CDC **sem recriar a tabela**. O `DESCRIBE HISTORY` mostrou `STREAMING UPDATE` (v7) → `DLT SETUP` → `MERGE` (v9), sem limpeza entre eles. O `MERGE` atualizou as duas cópias antigas de cada duplicata.
+  - **Solução:** `bundle run --full-refresh pedidos_marketplace`. Mudar **como** uma tabela é calculada pede full refresh, e aqui isso é seguro, porque a origem tem todos os dados.
+- **Resultado:** 602 validados, 7 duplicatas, **595 na final = 595 pedidos únicos**. As duplicatas idênticas, com a mesma chave e o mesmo `_ingested_at`, foram resolvidas sem erro.
+- **Cuidado:** se duas versões **diferentes** chegarem com a mesma sequência, a escolha é arbitrária. A coluna do `SEQUENCE BY` precisa desempatar de verdade.

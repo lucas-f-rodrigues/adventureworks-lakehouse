@@ -314,3 +314,28 @@ Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porqu
   - a ordem das tabelas no arquivo não importa, porque o pipeline monta o grafo de dependências.
 - **Full refresh de tudo (`--full-refresh-all`):** a expectation nova só valeria para linhas novas, e o AUTO CDC não apaga sozinho. É seguro aqui porque tudo é recalculável a partir do bronze. Não seria no pipeline de ingestão do Lakeflow Connect, que perderia o histórico do SCD2.
 - **Resultado:** validados 602 → **590** (12 clientes inexistentes barrados), pedidos 595 → **583** (590 − 7 duplicatas) e **5 itens** sem cadastro, mantidos com o warn.
+
+### 15/12/2026 — Custo: pipeline pelo Job em modo STANDARD
+- **Situação:** em 14/12, o Databricks custou R$ 16,85: **Serverless SQL R$ 8,76** e **Automated Serverless R$ 8,09**. O interativo zerou, então a mudança para Job funcionou.
+- **Causas:**
+  - **automatizado:** ~8 execuções do pipeline, cada uma em torno de R$ 1, a maior parte para subir o compute. Duas foram desperdício: um `run` sem `deploy` e a dedup que pediu full refresh;
+  - **SQL:** o warehouse já era o menor (2X-Small, 4 DBU/h, auto stop de 5 min). O custo veio da **quantidade de vezes que ele ligou**, com conferências espalhadas ao longo de horas.
+- **Decisões:**
+  - pipeline da silver como **task do Job** (`pipeline_task` com `${resources.pipelines.pipeline_silver_gold.id}`). Disparado pelo Job, ele herda o `performance_target: STANDARD`; rodado direto, usa o performance-optimized, mais caro;
+  - `bundle run job_ingestao_marketplace --only atualizar_silver` para atualizar só a silver, sem gerar pedidos novos. Full refresh continua direto no pipeline, como exceção;
+  - `max_retries: 1` na task do pipeline: ele é idempotente (checkpoints), então cobre falhas passageiras. Num FAIL UPDATE, o retry desperdiça uma execução e para;
+  - conferências agrupadas numa consulta só, e expectations conferidas pela aba Data quality, que não liga o warehouse.
+- **Orçamento:** o alerta passou de R$ 50 para R$ 100 por mês. O custo de executar para aprender foi aceito.
+
+### 15/12/2026 — Pedidos do ERP na silver
+- **Decisão:** `pedidos_erp` e `itens_pedido_erp` como **materialized views** (o bronze do ERP é SCD2), num arquivo próprio, `src/pipeline/silver_erp.sql`. O glob do pipeline (`src/pipeline/**`) junta os arquivos num único grafo, então a separação por canal não muda nada na execução.
+- **Por que SQL e não Python:** são só JOINs, uma window e uma fórmula. Python fica para lógica dinâmica (loops gerando tabelas, UDFs, parsing complexo) e poderia conviver no mesmo pipeline.
+- **Mesmo formato do marketplace**, para a gold empilhar os canais com `UNION ALL`:
+  - `order_id` = `SalesOrderNumber`, vindo do header por JOIN, sem reconstruir com `concat('SO', ...)`, que copiaria uma regra do ERP para a silver;
+  - `shipping_address` montado com `named_struct` a partir do `ShipToAddressID`. É o endereço **do pedido**, então neste canal a região da venda é a da época;
+  - `currency` `'USD'` fixo e `payment_method` como `CAST(NULL AS STRING)`, porque um `NULL` sem tipo vira `VOID` e atrapalha o Delta e o `UNION`;
+  - `posicao` com `row_number() OVER (PARTITION BY SalesOrderID ORDER BY SalesOrderDetailID) - 1`.
+- **Reconciliação:** a expectation `valor_confere` (warn) compara o `valor_total` (mesma fórmula do marketplace) com o `LineTotal` do ERP, mantido como `_line_total_erp`. O cálculo usa o `UnitPrice` com as 4 casas originais e arredonda só no fim, senão sobrariam divergências de centavos.
+- **JOINs:** LEFT, com o filtro `__END_AT` do lado opcional no `ON`. Um INNER faria sumir em silêncio um pedido sem endereço ou um item sem header; com LEFT, a falha vira `NULL` e pode ser medida.
+- **Resultado:** 32 pedidos, 0 sem endereço, 542 itens (= bronze, o JOIN não multiplicou linhas), 0 itens sem pedido, **0 divergências de valor**.
+- **Questão em aberto para a gold:** os 32 pedidos do ERP são todos de **01/06/2008**, e o marketplace é de 2026. A silver fica fiel à origem; o tratamento das datas será decidido no Módulo 4.

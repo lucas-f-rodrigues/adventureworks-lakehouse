@@ -356,3 +356,42 @@ Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porqu
   - `valor_confere` do ERP: 0 de 542;
   - o log guarda a evolução do pipeline: `pedidos_marketplace` com expectations antes de existir a `_validados`, e itens com 1.453 linhas antes da barreira de cliente.
 - **Fecha o Módulo 3.**
+
+## Módulo 4 — Gold
+
+### 15/12/2026 — Datas de 2008 do ERP: deslocamento na gold
+- **Problema:** os 32 pedidos do ERP são de 01/06/2008 e o marketplace é de 2026. Num gráfico por mês, os canais ficam 18 anos separados.
+- **Decisão:** **deslocar na gold** (opção B), mantendo a data original ao lado da ajustada. A silver continua fiel à origem.
+- **Alternativas:**
+  - manter as datas reais: honesto, mas a comparação entre canais no tempo não funciona;
+  - gerar pedidos ERP novos de 2026 no Azure SQL: fica para o Módulo 5, junto com o teste de CDC. Pode tornar o deslocamento desnecessário.
+
+### 16/12/2026 — Custo acumulado de dezembro: R$ 59,67
+| Medidor | Valor | Origem |
+|---|---|---|
+| Interactive Serverless DBU | R$ 17,07 | notebooks (R$ 15,50 só em 11/12); zerado desde a troca para Job |
+| Automated Serverless DBU | R$ 15,32 | Jobs, pipelines da silver e ingestão do Lakeflow Connect |
+| Serverless SQL DBU | R$ 13,67 | SQL Warehouse (R$ 8,76 só em 14/12) |
+| vCore | R$ 9,96 | Azure SQL serverless (origem), cobrado enquanto o banco está acordado |
+| VMs do Gateway (D8ds v6 + D2ds v6 + disco P15) | R$ 2,10 | sessão de 09/12 |
+| Storage e outros | R$ 1,54 | |
+
+- **Leitura:** o Gateway, que era o maior medo, custou pouco porque foi ligado e parado na mesma sessão. O custo vem do **serverless usado para aprender**: notebooks interativos (já corrigido), execuções do pipeline e o warehouse ligando muitas vezes.
+- **Ponto de atenção:** o vCore (R$ 9,96) é alto para um banco de 32 pedidos. O Azure SQL serverless cobra enquanto está acordado, e qualquer consulta o acorda (Gateway, Federation, Catalog Explorer no foreign catalog). Conferir o **auto-pause delay** do banco.
+- **Ação:** auto-pause delay do Azure SQL reduzido para o mínimo permitido no portal (15 minutos).
+
+### 17/12/2026 — Revisão: cliente sem cadastro deixa de ser descartado
+- **Revisa** a decisão de 14/12 ("Cliente e produto inexistentes"), que descartava (DROP) os pedidos sem cliente ou com cliente inexistente e mantinha (warn) os itens sem produto.
+- **Problema apontado:** o argumento usado para o produto ("o cliente pagou, então é receita") vale do mesmo jeito para o cliente. Com o DROP, o faturamento do marketplace ficava 17 pedidos abaixo do repasse do parceiro.
+- **Princípio adotado para as ações das expectations:**
+  - **FAIL UPDATE:** o problema indica falha no processo (pedido sem itens, quantidade negativa);
+  - **DROP ROW:** o registro não é uma venda (corrompido, teste). Duplicatas já saem pelo AUTO CDC;
+  - **warn + flag:** é uma venda real com contexto faltando (cliente ou produto sem cadastro, e-mail inválido).
+- **Mudanças:**
+  - `cliente_informado` e `cliente_existe` passam a warn;
+  - as colunas viraram `flag_cliente_existe` e `flag_produto_existe`, sem o `_`, porque deixaram de ser técnicas: a gold as usa. A `_line_total_erp` continua técnica;
+  - o AUTO CDC passa a copiar todas as colunas (`COLUMNS *`). Antes, o `EXCEPT` descartava a flag, que era sempre verdadeira depois do DROP.
+- **Na gold:** as vendas com a flag falsa vão para um **membro desconhecido** da `dim_cliente` ("Cliente não identificado"), e o faturamento fica completo.
+- **Alternativa descartada:** tabela de quarentena. Faz sentido quando o dado precisa ser corrigido antes de ser usado, o que não é o caso.
+- **Full refresh de toda a silver:** a `pedidos_marketplace` é streaming, então sem refresh ela não buscaria os pedidos antes descartados nem teria a coluna nova nos dados antigos.
+- **Resultado:** validados 590 → **607**, pedidos 583 → **600**, **17** pedidos com cliente não identificado e **5** itens sem produto, todos mantidos e sinalizados.

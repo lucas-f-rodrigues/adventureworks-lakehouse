@@ -1,8 +1,8 @@
 create OR REFRESH STREAMING TABLE pedidos_marketplace_validados (
     CONSTRAINT email_valido EXPECT (customer_email RLIKE '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$' ),
     CONSTRAINT item_preenchido EXPECT (items IS NOT NULL AND size(items) > 0) ON VIOLATION FAIL UPDATE,
-    CONSTRAINT cliente_informado EXPECT (customer_id IS NOT NULL)  ON VIOLATION DROP ROW,
-    CONSTRAINT cliente_existe    EXPECT (_cliente_existe)          ON VIOLATION DROP ROW
+    CONSTRAINT cliente_informado EXPECT (customer_id IS NOT NULL),
+    CONSTRAINT cliente_existe    EXPECT (flag_cliente_existe)
 
 )
 AS SELECT 
@@ -18,7 +18,7 @@ AS SELECT
     _rescued_data, 
     _source_file, 
     _ingested_at,
-    c.customer_id IS NOT NULL AS _cliente_existe
+    c.customer_id IS NOT NULL AS flag_cliente_existe
 FROM STREAM (bronze.pedidos_marketplace_raw) as p 
 LEFT JOIN clientes c ON p.customer_id = c.customer_id;
 
@@ -29,14 +29,13 @@ AUTO CDC INTO pedidos_marketplace
 FROM STREAM(pedidos_marketplace_validados)
 KEYS (order_id)
 SEQUENCE BY _ingested_at
-COLUMNS * EXCEPT (_cliente_existe)
 STORED AS SCD TYPE 1;
 
 
 CREATE OR REFRESH MATERIALIZED VIEW itens_pedido_marketplace(
     CONSTRAINT quantidade_positiva EXPECT (quantity > 0 ) ON VIOLATION FAIL UPDATE,
     CONSTRAINT valor_existente EXPECT (unit_price is not null) ,
-    CONSTRAINT produto_existe EXPECT (_produto_existe)      -- sem ON VIOLATION = warn
+    CONSTRAINT produto_existe EXPECT (flag_produto_existe )      -- sem ON VIOLATION = warn
 )
 AS
 WITH pedidos as (
@@ -68,7 +67,7 @@ LATERAL VIEW posexplode(p.items) AS posicao, item
 SELECT                                      -- o SELECT final só junta com produtos
     i.*,
     CAST(i.quantity * i.unit_price * (1 - i.discount) AS DECIMAL(12,2)) AS valor_total,
-    pr.product_id IS NOT NULL AS _produto_existe
+    pr.product_id IS NOT NULL AS flag_produto_existe 
 FROM itens i
 LEFT JOIN produtos pr ON i.product_id = pr.product_id;
 

@@ -395,3 +395,18 @@ Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porqu
 - **Alternativa descartada:** tabela de quarentena. Faz sentido quando o dado precisa ser corrigido antes de ser usado, o que não é o caso.
 - **Full refresh de toda a silver:** a `pedidos_marketplace` é streaming, então sem refresh ela não buscaria os pedidos antes descartados nem teria a coluna nova nos dados antigos.
 - **Resultado:** validados 590 → **607**, pedidos 583 → **600**, **17** pedidos com cliente não identificado e **5** itens sem produto, todos mantidos e sinalizados.
+
+### 17/12/2026 — Modelo da gold: star schema de vendas (em construção)
+- **Método (Kimball):** processo de negócio (vendas) → **grão** (uma linha por item vendido) → dimensões → medidas.
+- **Tabelas** (`src/pipeline/gold.sql`, no mesmo pipeline da silver, com o prefixo `gold.` no nome):
+  - `fato_vendas`: chaves `canal_id`, `customer_id`, `product_id`, `local_id`, `condicao_id`, `data_pedido`, `data_analise`; dimensão degenerada `order_id` + `posicao`; medidas `quantity`, `valor_total`, `custo_total`, `margem` (somáveis) e `unit_price`, `discount` (não somáveis);
+  - `dim_canal` (1 ERP, 2 Marketplace, com `VALUES`), `dim_cliente`, `dim_produto` (com `list_price` e `standard_cost`), `dim_local`, `dim_condicao` e `dim_data` (gerada).
+- **Decisões:**
+  - **membro desconhecido -1** em cliente, produto e local, com nome legível ("Cliente não identificado", "Produto não cadastrado", "LOCAL NÃO INFORMADO"). Toda chave da fato aponta para uma linha que existe na dimensão;
+  - **`dim_local` com grão de CEP** (o grão mais fino não impede agregar por cidade ou estado). Chave por **hash** (`xxhash64` de `país|estado|cidade|CEP`, com `upper(trim())` e `coalesce`), porque um `row_number()` mudaria os IDs a cada endereço novo e uma MV não aceita `IDENTITY`. A limpeza fica **dentro** da expressão do hash, para a fato, que lê os valores crus, calcular a mesma chave;
+  - **`dim_condicao`** no lugar de uma `dim_pedido`: uma linha por combinação de moeda, pagamento e cupom (*junk dimension*), e não uma por pedido, que cresceria como a fato. O hash é calculado com os NULLs, e os rótulos ("NÃO INFORMADO", "SEM CUPOM") aparecem só nas colunas exibidas;
+  - **"muda a cada venda → fato; característica fixa → dimensão"**: `unit_price` e `discount` na fato, `standard_cost` e `list_price` na `dim_produto`, e `custo_total` (somável) calculado na fato;
+  - **custo desconhecido fica NULL, nunca 0.** Com zero, a margem dos itens sem cadastro seria 100% da receita. A margem percentual deve dividir só pela receita com custo conhecido;
+  - a fato parte dos **itens** (`itens LEFT JOIN pedidos`) e tira do item o que pertence ao grão (`order_id`, `order_timestamp`). Um item sem pedido continua no faturamento, com as chaves em -1;
+  - `data_analise` = `data_pedido` + 18 anos **só no canal ERP**, aplicando a decisão de 15/12 na fato (e não na `dim_data`, que não sabe o canal).
+- **Pendente:** terminar a `dim_data` (limites lidos da fato com `trunc` e `last_day`, sem `current_date`) e rodar o pipeline uma vez para testar a gold inteira.

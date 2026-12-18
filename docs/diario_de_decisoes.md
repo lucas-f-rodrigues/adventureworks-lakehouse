@@ -409,4 +409,13 @@ Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porqu
   - **custo desconhecido fica NULL, nunca 0.** Com zero, a margem dos itens sem cadastro seria 100% da receita. A margem percentual deve dividir só pela receita com custo conhecido;
   - a fato parte dos **itens** (`itens LEFT JOIN pedidos`) e tira do item o que pertence ao grão (`order_id`, `order_timestamp`). Um item sem pedido continua no faturamento, com as chaves em -1;
   - `data_analise` = `data_pedido` + 18 anos **só no canal ERP**, aplicando a decisão de 15/12 na fato (e não na `dim_data`, que não sabe o canal).
-- **Pendente:** terminar a `dim_data` (limites lidos da fato com `trunc` e `last_day`, sem `current_date`) e rodar o pipeline uma vez para testar a gold inteira.
+- **`dim_data`:** gerada com `explode(sequence(min(data_pedido), max(data_analise), INTERVAL 1 DAY))`, com os limites lidos da fato numa CTE separada (agregação e generator não ficam no mesmo SELECT). Não usa `current_date`, que deixaria a MV não determinística. Os nomes de mês e de dia em português vêm de `element_at(array(...), month(data))`.
+
+### 18/12/2026 — Gold no ar: revisão completa e conferência
+- **Revisão antes de rodar:** nenhum erro de sintaxe. Um problema de lógica: no ERP, o `named_struct` do endereço **nunca é NULL** (com o LEFT JOIN sem par, ele vira um struct com campos nulos). O filtro `shipping_address IS NOT NULL` não protegia nada. A dimensão e a fato passaram a testar `shipping_address.city`, que cobre os dois casos.
+- **Uma execução** do pipeline pelo Job (modo STANDARD), com as 7 tabelas de uma vez.
+- **Conferência** (uma consulta só):
+  - **nenhuma venda perdida:** 2.008 linhas na fato = 2.008 itens na silver (542 ERP + 1.466 marketplace); receita R$ 3.933.301,70 igual nas duas camadas;
+  - **nenhuma chave órfã:** 0 em cliente, produto, local, condição e data (`LEFT ANTI JOIN` da fato com cada dimensão);
+  - **nenhuma chave duplicada:** 0 na `dim_local` e na `dim_condicao` (as chaves por hash).
+- **Lição:** a revisão encontra o que está errado no código; a conferência encontra o que está errado nos dados. As duas são necessárias.

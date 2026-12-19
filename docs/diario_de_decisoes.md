@@ -419,3 +419,25 @@ Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porqu
   - **nenhuma chave órfã:** 0 em cliente, produto, local, condição e data (`LEFT ANTI JOIN` da fato com cada dimensão);
   - **nenhuma chave duplicada:** 0 na `dim_local` e na `dim_condicao` (as chaves por hash).
 - **Lição:** a revisão encontra o que está errado no código; a conferência encontra o que está errado nos dados. As duas são necessárias.
+
+### 18/12/2026 — Desvio do plano: star schema como base das MVs de negócio
+- **O plano previa** um `gold.sql` com 3 ou 4 MVs prontas (faturamento diário, top produtos, clientes por receita, vendas por região), cada uma lendo direto da silver.
+- **O que foi feito:** primeiro a star schema (`fato_vendas` + dimensões), e as MVs do plano vão **em cima dela**, num arquivo separado (`src/pipeline/gold_consumo.sql`).
+- **Por quê:** as regras (os dois canais, o -1, o hash, as datas de 2008, a margem) ficam escritas **uma vez** na fato. Cada MV de negócio vira um `GROUP BY` simples, sem repetir JOINs nem arriscar regras divergentes entre os relatórios.
+- **Ainda no plano do Módulo 4:** Liquid Clustering na `fato_vendas`; MERGE manual e time travel/`RESTORE` numa tabela `gold.metas_vendas` fora do pipeline (tabelas de pipeline pertencem a ele e não devem receber MERGE ou RESTORE manuais).
+
+### 18/12/2026 — MVs de negócio e Liquid Clustering na fato
+- **4 MVs** em `src/pipeline/gold_consumo.sql`, todas `fato_vendas` + dimensões + `GROUP BY`:
+  - `faturamento_diario` (dia × canal, por `data_analise`, para comparar os canais no mesmo eixo de tempo);
+  - `top_produtos` e `clientes_receita` (um produto ou cliente por linha, com ranking);
+  - `vendas_regiao` (país × estado × canal; o grão é mais grosso que o CEP da `dim_local`).
+- **Decisões:**
+  - **ranking sem `LIMIT`:** a MV guarda todos os produtos e clientes com a posição, e o consumidor filtra (`WHERE ranking <= 10`). `DENSE_RANK() OVER (ORDER BY receita DESC)`, **sem `PARTITION BY`**: particionar pelo próprio produto deixaria todos em 1º lugar;
+  - **margem %** = `try_divide(sum(margem), sum(receita com custo conhecido))`. Dividir pela receita total subestima o percentual nos dias com itens do produto -1;
+  - **clientes distintos** em `vendas_regiao` ignoram o -1 (`COUNT(DISTINCT CASE WHEN customer_id <> -1 ...)`). Os pedidos sem cadastro continuam em pedidos e receita, mas não contam como "1 cliente";
+  - **INNER JOIN com as dimensões** só porque a conferência provou 0 chaves órfãs;
+  - a linha -1 da `dim_local` passou a ter "NÃO INFORMADO" também em estado e país, para aparecer rotulada em qualquer nível de agregação.
+- **Erro que vale lembrar:** com o alias `margem` no SELECT, `margem / receita` resolveria para a **coluna** `fv.margem` da fato, porque a coluna da tabela ganha do lateral alias.
+- **Liquid Clustering:** `CLUSTER BY (data_analise, product_id)` na `fato_vendas`, os filtros mais comuns de dashboard (período e produto). `canal_id` ficou de fora: com 2 valores, quase não ajuda a pular arquivos.
+  - **`CLUSTER BY AUTO` descartado aqui:** ele escolhe as chaves pelo histórico de consultas (que a fato nova não tem) e depende do Predictive Optimization, que roda jobs serverless cobrados. É a escolha para produção, com padrões de consulta que mudam.
+- **Conferência:** a receita das 4 MVs = **R$ 3.933.301,70**, igual à fato (nenhum JOIN perdeu ou duplicou linhas); 1 só produto com `ranking = 1`.

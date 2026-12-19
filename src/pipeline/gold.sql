@@ -84,7 +84,7 @@ FROM db_local
 UNION ALL
 
 SELECT * FROM VALUES (
-    CAST(-1 AS BIGINT), CAST(NULL AS STRING), 'LOCAL NÃO INFORMADO', CAST(NULL AS STRING), CAST(NULL AS STRING)
+    CAST(-1 AS BIGINT), CAST(NULL AS STRING), 'LOCAL NÃO INFORMADO', 'NÃO INFORMADO', 'NÃO INFORMADO'
 )
 AS t(
     local_id, postal_code, city, state_province, country_region
@@ -125,6 +125,7 @@ FROM db_condicao;
 
 
 CREATE OR REFRESH MATERIALIZED VIEW gold.fato_vendas
+CLUSTER BY (data_analise, product_id)
 AS
 WITH 
 vendas AS (

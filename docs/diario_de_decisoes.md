@@ -456,4 +456,25 @@ Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porqu
 - **RESTORE `TO VERSION AS OF 3`** (com dados iguais aos da v2, mas já compactada): voltaram as 7 metas, até os timestamps originais.
   - O RESTORE **não apaga o histórico**: cria uma versão nova (v5) que aponta para os arquivos antigos. A v4 continua lá, o que deixa a operação auditável e reversível.
   - Ele **não copia dados**: só repõe no transaction log os arquivos antigos, que ainda estavam no storage. Por isso é instantâneo.
-- **Limite:** time travel e RESTORE dependem de os arquivos antigos existirem. O `VACUUM` (que o Predictive Optimization pode rodar sozinho) apaga os arquivos não referenciados com mais de 7 dias. **Time travel desfaz acidentes recentes; não é backup.**
+- **Limite (time travel):** time travel e RESTORE dependem de os arquivos antigos existirem. O `VACUUM` (que o Predictive Optimization pode rodar sozinho) apaga os arquivos não referenciados com mais de 7 dias. **Time travel desfaz acidentes recentes; não é backup.**
+
+## Módulo 5 — CDC com o Gateway ligado
+
+### 21/12/2026 — Preparação da sessão do Gateway
+- **Prazo:** o Gateway foi parado em 09/12 e o Change Tracking retém as mudanças por 30 dias. A sessão precisa acontecer antes de ~08/01/2027; depois disso, o Gateway perde a posição e exigiria recarga completa (e o full refresh apagaria o SCD2).
+- **Cenários**, todos no **mesmo pedido novo** (a história de um pedido: nasce, muda e perde um item), sem mexer nos pedidos de 2008:
+  1. **INSERT:** pedido de 2026 com 3 itens (produtos 680, 706 e 707);
+  2. **3 UPDATEs seguidos** na quantidade do 707 (2 → 10 → 12 → 7). Esperado: só **1 versão nova** no SCD2, porque o CT registra só *que* a linha mudou, e o Gateway lê o valor final;
+  3. **DELETE** do 680. Esperado: a linha é **fechada** na bronze (`__END_AT`) e some da silver e da gold.
+  - O UPDATE simples (telefone do cliente) ficou de fora: já foi provado no Módulo 2.
+- **Pedidos novos em 2026:** a regra da `data_analise` passou a deslocar só os pedidos do ERP até 2008 (`canal_id = 1 AND data_pedido <= '2008-12-31'`). O deslocamento vira uma correção dos dados antigos, não uma regra do canal; sem isso, o pedido novo iria para 2044.
+- **Na origem (T-SQL):**
+  - o `SalesOrderID` vem de uma **SEQUENCE** (`NEXT VALUE FOR SalesLT.SalesOrderNumber`), não de IDENTITY. O número é reservado numa variável antes do INSERT do header e reusado nos itens; a variável só existe dentro do lote;
+  - o `SalesOrderDetailID` é IDENTITY e fica fora do INSERT. Os itens são identificados por `SalesOrderID + ProductID` (cada produto aparece uma vez no pedido);
+  - `SalesOrderNumber`, `TotalDue` e `LineTotal` são colunas calculadas: aparecem como NOT NULL sem default, mas não podem ser inseridas;
+  - o desconto é **fração** (0.10 = 10%). Um valor 100 geraria receita negativa;
+  - antes de um UPDATE ou DELETE na origem, rodar um `SELECT` com o mesmo `WHERE` (na revisão, um DELETE filtrado só pelo pedido apagaria os 3 itens).
+- **Valores esperados**, escritos antes de ligar (`labs/modulo5_conferencia.sql`): bronze com 4 linhas do pedido; silver com 2 itens (1331.30 + 220.44 = 1551.74); gold com receita de **3.934.853,44** e o pedido novo sem deslocamento de data.
+  - Os itens 680 e 706 terminam em ,xx5 no `LineTotal` (6 casas). A diferença de 0.005 para a silver (2 casas) fica dentro da tolerância de 0.01 da `valor_confere`.
+- **Efeito colateral conhecido:** a `posicao` (`row_number` por `SalesOrderDetailID`) é renumerada quando um item é apagado. Não quebra a fato (MV recalculada), mas mostra que `order_id + posicao` não é chave estável.
+- **Scripts:** `labs/modulo5_origem.sql` (com o marcador `<pedido>` nos cenários 2 e 3) e `labs/modulo5_conferencia.sql`.

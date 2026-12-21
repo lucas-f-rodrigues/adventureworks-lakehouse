@@ -206,7 +206,7 @@ SELECT
     v.condicao_id, 
     v.data_pedido, 
     CASE 
-        WHEN canal_id = 1 THEN add_months(data_pedido, 18 * 12) 
+        WHEN canal_id = 1 and data_pedido <= '2008-12-31' THEN add_months(data_pedido, 18 * 12) 
         ELSE data_pedido 
     END AS data_analise,
     v.order_id, 

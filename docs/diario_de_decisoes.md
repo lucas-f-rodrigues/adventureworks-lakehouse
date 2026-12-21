@@ -439,5 +439,21 @@ Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porqu
   - a linha -1 da `dim_local` passou a ter "NÃO INFORMADO" também em estado e país, para aparecer rotulada em qualquer nível de agregação.
 - **Erro que vale lembrar:** com o alias `margem` no SELECT, `margem / receita` resolveria para a **coluna** `fv.margem` da fato, porque a coluna da tabela ganha do lateral alias.
 - **Liquid Clustering:** `CLUSTER BY (data_analise, product_id)` na `fato_vendas`, os filtros mais comuns de dashboard (período e produto). `canal_id` ficou de fora: com 2 valores, quase não ajuda a pular arquivos.
-  - **`CLUSTER BY AUTO` descartado aqui:** ele escolhe as chaves pelo histórico de consultas (que a fato nova não tem) e depende do Predictive Optimization, que roda jobs serverless cobrados. É a escolha para produção, com padrões de consulta que mudam.
+  - **`CLUSTER BY AUTO` descartado aqui:** ele escolhe as chaves pelo histórico de consultas, que a fato nova não tem, e a escolha explícita permite testar a hipótese no Query Profile. É a escolha para produção, com padrões de consulta que mudam. *(Correção em 21/12: eu tinha escrito que o AUTO exigia ligar o Predictive Optimization, um custo extra. O histórico da `metas_vendas` mostrou que o Predictive Optimization **já está ativo** na conta: a tabela nasceu com `clusterByAuto: true` e recebeu um OPTIMIZE automático.)*
+  - **Teste de pruning não feito:** com 2.008 linhas a fato cabe em 1 arquivo, então não há arquivos para pular. O ganho só aparece em tabelas com muitos arquivos.
 - **Conferência:** a receita das 4 MVs = **R$ 3.933.301,70**, igual à fato (nenhum JOIN perdeu ou duplicou linhas); 1 só produto com `ranking = 1`.
+
+### 21/12/2026 — MERGE, time travel e RESTORE na `gold.metas_vendas` (fecha o Módulo 4)
+- **Por que uma tabela fora do pipeline:** MVs e streaming tables pertencem ao pipeline. Um MERGE ou RESTORE manual nelas seria sobrescrito no próximo update. A `metas_vendas` é uma tabela Delta comum, mantida à mão (`labs/modulo4_metas_merge.sql`).
+- **Tabela:** meta de receita com grão **ano × mês × canal**. Carga inicial de 6 metas (out a dez/2026, dois canais).
+- **MERGE:** a revisão chega numa temp view com `VALUES`. O `ON` usa o grão. **No UPDATE vai só o que muda** (`meta_receita`, `atualizado_em`); **no INSERT vai a linha inteira**. O `atualizado_em` vem de `current_timestamp()` no próprio MERGE, porque é o momento da alteração e não um dado da origem. Resultado: 1 linha atualizada e 1 inserida.
+  - O INSERT **não é idempotente**: rodar o arquivo de novo duplicaria as metas. O MERGE é: a mesma revisão aplicada duas vezes dá o mesmo resultado.
+- **O histórico** (`DESCRIBE HISTORY`): v0 CREATE, v1 WRITE (INSERT), v2 MERGE, **v3 OPTIMIZE automático** (auto compaction juntou 3 arquivos em 1), v4 UPDATE sem WHERE (o acidente), v5 RESTORE.
+  - **Nem toda versão muda os dados:** v2 e v3 têm o mesmo conteúdo, e a v3 só reorganizou os arquivos.
+  - **Deletion vectors:** o MERGE (1 linha de 6) só marcou a linha antiga como apagada, sem reescrever o arquivo. O UPDATE (7 de 7) reescreveu o arquivo inteiro, porque não havia o que preservar.
+  - **Predictive Optimization já ativo:** a tabela nasceu com `clusterByAuto: true` sem que isso fosse pedido.
+- **Time travel:** `VERSION AS OF 1` mostrou a meta de nov/2026 canal 1 em 10000.00, antes da revisão para 10299.00.
+- **RESTORE `TO VERSION AS OF 3`** (com dados iguais aos da v2, mas já compactada): voltaram as 7 metas, até os timestamps originais.
+  - O RESTORE **não apaga o histórico**: cria uma versão nova (v5) que aponta para os arquivos antigos. A v4 continua lá, o que deixa a operação auditável e reversível.
+  - Ele **não copia dados**: só repõe no transaction log os arquivos antigos, que ainda estavam no storage. Por isso é instantâneo.
+- **Limite:** time travel e RESTORE dependem de os arquivos antigos existirem. O `VACUUM` (que o Predictive Optimization pode rodar sozinho) apaga os arquivos não referenciados com mais de 7 dias. **Time travel desfaz acidentes recentes; não é backup.**

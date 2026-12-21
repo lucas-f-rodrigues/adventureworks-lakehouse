@@ -478,3 +478,17 @@ Cada entrada traz o contexto, a decisão, as alternativas consideradas e o porqu
   - Os itens 680 e 706 terminam em ,xx5 no `LineTotal` (6 casas). A diferença de 0.005 para a silver (2 casas) fica dentro da tolerância de 0.01 da `valor_confere`.
 - **Efeito colateral conhecido:** a `posicao` (`row_number` por `SalesOrderDetailID`) é renumerada quando um item é apagado. Não quebra a fato (MV recalculada), mas mostra que `order_id + posicao` não é chave estável.
 - **Scripts:** `labs/modulo5_origem.sql` (com o marcador `<pedido>` nos cenários 2 e 3) e `labs/modulo5_conferencia.sql`.
+
+### 21/12/2026 — Sessão do Gateway: INSERT, UPDATE e DELETE até a gold
+- **Tempo ligado:** de 15:55 às 16:19 (~23 min; estimativa era 35). VMs prontas e flows lendo o CT em ~9 min. Parado com `stop` (estado `IDLE`, cluster `TERMINATED`, nenhuma VM no portal).
+- **Pré-voo:** o login OAuth da CLI tinha expirado (`refresh token is invalid`). Resolvido com `databricks auth login` **antes** de ligar. Um comando simples da CLI passa a ser o primeiro item do pré-voo.
+- **Pedido número 1:** a SEQUENCE `SalesLT.SalesOrderNumber` nunca tinha sido usada (os pedidos de exemplo foram carregados com ID explícito) e devolveu 1. Não houve conflito, mas a sequence e os dados não estavam sincronizados: num sistema real, isso pode gerar um ID existente e falha por chave duplicada.
+- **Rodada 1 (INSERT)** → ingestão → bronze com 3 linhas abertas e `__is_snapshot: false` (chegaram como mudança, não como carga inicial). O "portão" (ver o 707 com quantidade 2 antes da rodada 2) garantiu que a versão original existisse no SCD2.
+- **Rodada 2 (3 UPDATEs + DELETE)** → ingestão → bronze exatamente como o esperado:
+  - 680: linha fechada (`__END_AT` = v8). O DELETE **fecha** a linha no SCD2, não a apaga;
+  - 707: versão de quantidade 2 (v4 → v7) e versão de quantidade 7 (v7, aberta). **O salto de v4 para v7** prova que houve mudanças intermediárias (v5 e v6, os UPDATEs para 10 e 12), cujos valores o CT não guardou.
+- **Silver e gold:** 2 itens (1331.30 + 220.44), `posicao` renumerada (o 707 passou de 2 para 1), receita **R$ 3.934.853,44** (+1.551,74) e o `SO1` com `data_analise` = `data_pedido` = 2026-12-21. A regra nova da data funcionou.
+- **Achado: `__cdc_timestamp_value` não é o horário da mudança.** O INSERT (19:06 UTC) recebeu 10/12 01:14 UTC, o horário da alteração do Módulo 2; o UPDATE e o DELETE receberam o horário do INSERT. Hipótese: com CT, que não guarda horário, o conector aproxima com o momento da mudança anterior. Conclusão: as colunas do SCD2 **ordenam** versões; a data de negócio vem de uma coluna da origem.
+- **Decisão sobre a `posicao` (opção A):** mantida como está e registrada como **limitação conhecida**. Ela é renumerada quando um item é apagado (o 707 passou de 2 para 1), então `order_id + posicao` não é chave estável. Hoje não quebra nada: a fato é MV recalculada inteira e nenhum sistema externo guarda a chave. Se houver carga incremental (MERGE na fato) ou referência externa aos itens, criar um `item_id` estável: `SalesOrderDetailID` no ERP e `order_id + posicao` no marketplace (lá a lista é substituída inteira pelo AUTO CDC). A `posicao` passaria a ser só ordem de exibição.
+- **`ModifiedDate` não muda no UPDATE:** o AdventureWorksLT não tem trigger para isso. Quem altera o registro precisa preenchê-lo.
+- **Custo:** a conferir no Cost Management em 24 a 48 h (estimativa: Gateway ~R$ 3 a 5, ingestões e pipeline ~R$ 2 a 4).

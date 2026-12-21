@@ -47,9 +47,9 @@ INSERT INTO SalesLT.SalesOrderDetail (
 
 -- ===== CENÁRIO 2: 3 UPDATEs seguidos na quantidade do item 2 =====
 -- rodar os 3 juntos, sem intervalo
-UPDATE SalesLT.SalesOrderDetail SET OrderQty = 10 WHERE SalesOrderID = <pedido> AND ProductID = 707;
-UPDATE SalesLT.SalesOrderDetail SET OrderQty = 12 WHERE SalesOrderID = <pedido> AND ProductID = 707;
-UPDATE SalesLT.SalesOrderDetail SET OrderQty = 7 WHERE SalesOrderID = <pedido> AND ProductID = 707;
+UPDATE SalesLT.SalesOrderDetail SET OrderQty = 10 WHERE SalesOrderID = 1 AND ProductID = 707;
+UPDATE SalesLT.SalesOrderDetail SET OrderQty = 12 WHERE SalesOrderID = 1 AND ProductID = 707;
+UPDATE SalesLT.SalesOrderDetail SET OrderQty = 7 WHERE SalesOrderID = 1 AND ProductID = 707;
 
 -- ===== CENÁRIO 3: DELETE do item 1 =====
-DELETE FROM SalesLT.SalesOrderDetail WHERE SalesOrderID = <pedido> AND ProductID = 680;
+DELETE FROM SalesLT.SalesOrderDetail WHERE SalesOrderID = 1 AND ProductID = 680;
